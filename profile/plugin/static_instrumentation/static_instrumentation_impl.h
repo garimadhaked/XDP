@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved
+
+#ifndef XDP_PLUGIN_STATIC_INSTRUMENTATION_IMPL_H
+#define XDP_PLUGIN_STATIC_INSTRUMENTATION_IMPL_H
+
+#include "core/include/xrt/xrt_hw_context.h"
+
+namespace xdp {
+
+  // Each record timer entry has 32bit ID and 32bit AIE High Timer + 32bit AIE Low Timer value.
+  // Retained for buffer size alignment reuse with the ML Timeline debug buffer flow.
+  constexpr uint32_t RECORD_TIMER_ENTRY_SZ_IN_BYTES = 3*sizeof(uint32_t);
+
+  class VPDatabase;
+
+  class StaticInstrumentationImpl
+  {
+    protected :
+      VPDatabase* db = nullptr;
+      uint32_t mBufSz;
+      uint32_t mNumBufSegments;
+      std::string mHwCtxName;
+
+    public:
+      StaticInstrumentationImpl(VPDatabase* dB, uint32_t sz)
+        : db(dB),
+          mBufSz(sz),
+          mNumBufSegments(1)
+      {}
+
+      StaticInstrumentationImpl() = delete;
+
+      virtual ~StaticInstrumentationImpl() {}
+
+      virtual void updateDevice(void*, uint64_t) = 0;
+      virtual void finishflushDevice(void*, uint64_t) = 0;
+
+      virtual void setPowerMode(const std::string &) {}
+
+      void setHWContextName(const std::string &nm) {
+        mHwCtxName = nm;
+      }
+  };
+
+}
+#endif

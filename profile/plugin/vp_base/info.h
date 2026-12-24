@@ -38,7 +38,7 @@ namespace xdp::info {
   const uint64_t aie_status      = 0x02000 ;
   const uint64_t ml_timeline     = 0x04000 ;
   const uint64_t aie_halt        = 0x08000 ;
-  // Removed functionality: 0x10000 is currently unused
+  const uint64_t static_instrumentation = 0x10000 ;
   const uint64_t aie_debug       = 0x20000 ;
   const uint64_t aie_dtrace      = 0x40000 ;
 

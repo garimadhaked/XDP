@@ -17,6 +17,7 @@ elseif (XDP_CLIENT_BUILD_CMAKE STREQUAL "yes")
   add_subdirectory(native)
   add_subdirectory(user)
   add_subdirectory(ml_timeline)
+  add_subdirectory(static_instrumentation)
 
   if (NOT XRT_EMU)
     add_subdirectory(aie_trace)
