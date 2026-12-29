@@ -31,7 +31,6 @@ namespace xdp {
     static bool live;
 
     uint32_t mBufSz;
-    uint64_t mNextImplId;
     std::map<void* /*hwCtxImpl*/,
              std::pair<uint64_t /* implId */, std::unique_ptr<StaticInstrumentationImpl>>> mMultiImpl;
   };
