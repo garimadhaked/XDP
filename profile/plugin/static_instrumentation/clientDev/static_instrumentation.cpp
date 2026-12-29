@@ -6,9 +6,11 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/json_parser.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
-#include <regex>
+#include <string>
+#include <vector>
 
 #include "core/common/api/hw_context_int.h"
 #include "core/common/device.h"
@@ -23,6 +25,43 @@
 #include "xdp/profile/plugin/vp_base/utility.h"
 
 namespace xdp {
+
+  /* static_instrumentation.bin layout (all integers little-endian):
+   *   char[8]   magic "XDPSINST"
+   *   u32       version
+   *   u32       header_size     payload starts at this offset
+   *   u64       time_created    ms since epoch
+   *   u32       buffer_size
+   *   u32       num_segments
+   *   u32       segment_size
+   *   num_segments x { u8 column, u8 index, u16 reserved, u32 offset }
+   *             column/index are 0xFF when the buffer is not split per microcontroller
+   *   u16 length + chars, for each of: device, power_mode, hw_context_name
+   *   zero padding to an 8-byte boundary
+   *   u8[buffer_size] raw debug buffer
+   * Segment offsets assume firmware places segments contiguously in ascending
+   * microcontroller order, the same assumption the ML Timeline reader makes.
+   */
+  namespace {
+    constexpr char     STATIC_INSTR_MAGIC[8] = {'X', 'D', 'P', 'S', 'I', 'N', 'S', 'T'};
+    constexpr uint32_t STATIC_INSTR_VERSION  = 1;
+    constexpr size_t   HEADER_SIZE_OFFSET    = 12;
+    constexpr uint8_t  UNKNOWN_UC            = 0xFF;
+
+    void appendLE(std::string& buf, uint64_t value, size_t numBytes)
+    {
+      for (size_t i = 0; i < numBytes; i++) {
+        buf.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+      }
+    }
+
+    void appendString(std::string& buf, const std::string& str)
+    {
+      size_t len = std::min<size_t>(str.size(), 0xFFFF);
+      appendLE(buf, len, 2);
+      buf.append(str, 0, len);
+    }
+  }
 
   class ResultBOContainer
   {
@@ -152,6 +191,10 @@ namespace xdp {
       for (auto const &e : activeUCs) {
         activeUCsegmentMap[(e.col << 1) + e.index] = segmentSzInBytes;
       }
+      mSegmentUCs.clear();
+      for (auto const &e : activeUCsegmentMap) {
+        mSegmentUCs.emplace_back(static_cast<uint8_t>(e.first >> 1), static_cast<uint8_t>(e.first & 1));
+      }
       std::stringstream numSegmentMsg;
       numSegmentMsg << "Static Instrumentation buffer will be configured to have " 
           << mNumBufSegments << " segments, each " 
@@ -209,68 +252,64 @@ namespace xdp {
     mResultBOHolder->syncFromDevice();    
     uint32_t* ptr = mResultBOHolder->map();
 
-    // Dump the entire debug buffer as raw binary. The buffer may contain
-    // ML Timeline record timers along with other static instrumentation data,
-    // so the raw contents are written out without interpretation.
     std::string binFName;
-    std::string jsonFName;
     if (0 == implId) {
-      binFName  = "static_instrumentation.bin";
-      jsonFName = "static_instrumentation.json";
+      binFName = "static_instrumentation.bin";
     } else {
-      binFName  = "static_instrumentation_" + std::to_string(implId) + ".bin";
-      jsonFName = "static_instrumentation_" + std::to_string(implId) + ".json";
+      binFName = "static_instrumentation_" + std::to_string(implId) + ".bin";
+    }
+
+    uint32_t segmentSzInBytes = mBufSz / mNumBufSegments;
+    std::vector<std::pair<uint8_t, uint8_t>> segments = mSegmentUCs;
+    if (segments.empty()) {
+      segments.emplace_back(UNKNOWN_UC, UNKNOWN_UC);
+    }
+
+    uint64_t timeCreated = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count());
+
+    std::string header;
+    header.append(STATIC_INSTR_MAGIC, sizeof(STATIC_INSTR_MAGIC));
+    appendLE(header, STATIC_INSTR_VERSION, 4);
+    appendLE(header, 0, 4);  // header_size, patched below
+    appendLE(header, timeCreated, 8);
+    appendLE(header, mBufSz, 4);
+    appendLE(header, segments.size(), 4);
+    appendLE(header, segmentSzInBytes, 4);
+    for (size_t i = 0; i < segments.size(); i++) {
+      header.push_back(static_cast<char>(segments[i].first));
+      header.push_back(static_cast<char>(segments[i].second));
+      appendLE(header, 0, 2);
+      appendLE(header, i * segmentSzInBytes, 4);
+    }
+    appendString(header, "Client");
+    appendString(header, powerMode);
+    appendString(header, mHwCtxName);
+    while (0 != (header.size() % 8)) {
+      header.push_back('\0');
+    }
+
+    uint32_t headerSz = static_cast<uint32_t>(header.size());
+    for (size_t i = 0; i < 4; i++) {
+      header[HEADER_SIZE_OFFSET + i] = static_cast<char>((headerSz >> (8 * i)) & 0xFF);
     }
 
     std::ofstream binOut(binFName, std::ios::binary);
-    if (binOut.is_open()) {
-      binOut.write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(mBufSz));
-      binOut.close();
-    } else {
+    if (!binOut.is_open()) {
       std::stringstream errMsg;
       errMsg << "Unable to open " << binFName << " for writing Static Instrumentation debug buffer." << std::endl;
       xrt_core::message::send(xrt_core::message::severity_level::warning, "XRT", errMsg.str());
+      mResultBOHolder.reset(nullptr);
+      return;
     }
-
-    // Write a small JSON sidecar with metadata describing the dumped buffer.
-    boost::property_tree::ptree ptTop;
-    boost::property_tree::ptree ptHeader;
-
-    ptHeader.put("date", xdp::getCurrentDateTime());
-    ptHeader.put("time_created", xdp::getMsecSinceEpoch());
-
-    boost::property_tree::ptree ptSchema;
-    ptSchema.put("major", "1");
-    ptSchema.put("minor", "0");
-    ptSchema.put("patch", "0");
-    ptHeader.add_child("schema_version", ptSchema);
-    ptHeader.put("device", "Client");
-    if (!powerMode.empty()) {
-      ptHeader.put("power_mode", powerMode);
-    }
-    ptHeader.put("buffer_size", mBufSz);
-    ptHeader.put("num_buffer_segments", mNumBufSegments);
-    ptHeader.put("raw_dump_file", binFName);
-    if (!mHwCtxName.empty()) {
-      ptHeader.put("hw_context_name", mHwCtxName);
-    }
-    ptTop.add_child("header", ptHeader);
-
-    std::ostringstream oss;
-    boost::property_tree::write_json(oss, ptTop);
-
-    // Remove quotes from value strings
-    std::regex reg("\\\"((-?[0-9]+\\.{0,1}[0-9]*)|(null)|())\\\"(?!\\:)");
-    std::string result = std::regex_replace(oss.str(), reg, "$1");
-
-    std::ofstream jsonOut;
-    jsonOut.open(jsonFName);
-    jsonOut << result;
-    jsonOut.close();
+    binOut.write(header.data(), static_cast<std::streamsize>(header.size()));
+    binOut.write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(mBufSz));
+    binOut.close();
 
     std::stringstream msg1;
-    msg1 << "Finished writing " << binFName << " and " << jsonFName
-         << " in StaticInstrumentationClientDevImpl::finishflushDevice." << std::endl;
+    msg1 << "Finished writing " << binFName << " (" << headerSz << " byte header + "
+         << mBufSz << " byte debug buffer) in StaticInstrumentationClientDevImpl::finishflushDevice." << std::endl;
     xrt_core::message::send(xrt_core::message::severity_level::debug, "XRT", msg1.str());
   
     /* Delete the result BO so that AIE Profile/Debug Plugins, if enabled,

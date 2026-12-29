@@ -17,6 +17,9 @@
 #ifndef XDP_PLUGIN_STATIC_INSTRUMENTATION_CLIENTDEV_IMPL_H
 #define XDP_PLUGIN_STATIC_INSTRUMENTATION_CLIENTDEV_IMPL_H
 
+#include <utility>
+#include <vector>
+
 #include "core/common/api/bo_int.h"
 
 #include "xdp/config.h"
@@ -31,6 +34,7 @@ namespace xdp {
     std::unique_ptr<ResultBOContainer> mResultBOHolder;
     xrt_core::bo_int::use_type mBOType;
     std::string powerMode;
+    std::vector<std::pair<uint8_t /*column*/, uint8_t /*index*/>> mSegmentUCs;
 
     public :
       StaticInstrumentationClientDevImpl(VPDatabase* dB, uint32_t sz,
