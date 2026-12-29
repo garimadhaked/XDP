@@ -75,7 +75,8 @@ namespace xdp {
 
   StaticInstrumentationPlugin::StaticInstrumentationPlugin()
     : XDPPlugin(),
-      mBufSz(0)
+      mBufSz(0),
+      mNextImplId(0)
   {
     StaticInstrumentationPlugin::live = true;
 
@@ -134,7 +135,6 @@ namespace xdp {
     }
 
     uint64_t deviceId = 0;
-    uint64_t implId   = 0;
     if (isFullELFFlow) {
       /* For Full ELF flow, debug buffer configuration happens only once
        * for a fully configured HWCtx, even if multiple elfs are loaded.
@@ -144,7 +144,6 @@ namespace xdp {
       xrt_core::message::send(xrt_core::message::severity_level::debug, "XRT", "In Full ELF flow");
 
       deviceId = (db->getStaticInfo()).getHwCtxImplUidElf(hwCtxImpl);
-      implId   = mMultiImpl.size();  // to match output file naming convention
   
       std::string deviceName = "";
       try {
@@ -160,7 +159,6 @@ namespace xdp {
     } else {
       // xclbin flow
       deviceId = (db->getStaticInfo()).getHwCtxImplUid(hwCtxImpl);
-      implId   = mMultiImpl.size();  // to match output file naming convention
   
       std::string deviceName = util::getDeviceName(hwCtxImpl, true);
   
@@ -194,7 +192,7 @@ namespace xdp {
     }
 
     xrt_core::message::send(xrt_core::message::severity_level::info, "XRT", "Create Client Implementation");
-    mMultiImpl[hwCtxImpl] = std::make_pair(implId, std::make_unique<StaticInstrumentationClientDevImpl>(db, mBufSz, boType));
+    mMultiImpl[hwCtxImpl] = std::make_pair(mNextImplId++, std::make_unique<StaticInstrumentationClientDevImpl>(db, mBufSz, boType));
     auto siImpl = mMultiImpl[hwCtxImpl].second.get();
     siImpl->updateDevice(hwCtxImpl, deviceId);
 
